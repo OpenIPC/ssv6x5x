@@ -601,6 +601,7 @@ static int ssv_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
     struct ssv_vif *ssv_vif = netdev_priv(dev);
     struct sm_connect_cfm sm_connect_cfm;
     int error = 0;
+    int prev_state;
 
     SSV_LOG_DBG("[%s][%d]\n", __FUNCTION__, __LINE__);
    
@@ -614,7 +615,7 @@ static int ssv_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
         return -EALREADY;
     }
    
-    atomic_set(&ssv_vif->drv_conn_state, (int)SSV_DRV_STATUS_CONNECTING);
+    prev_state = atomic_xchg(&ssv_vif->drv_conn_state, (int)SSV_DRV_STATUS_CONNECTING);
 
     ssv_vif->need_port_control = ssv_port_control(sme->crypto.cipher_group);
     SSV_LOG_DBG("need port control=%d\r\n",ssv_vif->need_port_control);
@@ -646,7 +647,7 @@ static int ssv_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
     
     /* Forward the information to the LMAC */
     if ((error = ssv_send_sm_connect_req(sc, ssv_vif, sme, &sm_connect_cfm)))
-        return error;
+        goto restore_state;
 
     // Check the status
     switch (sm_connect_cfm.status)
@@ -664,6 +665,8 @@ static int ssv_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
             error = -EIO;
             break;
     }
+    if (error)
+        goto restore_state;
 
 #ifdef CONFIG_SSV_CHANNEL_FOLLOW
     if(NL80211_IFTYPE_STATION == SSV_VIF_TYPE(ssv_vif) && sme->channel) {
@@ -684,6 +687,12 @@ static int ssv_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 #endif /*CONFIG_SSV_CHANNEL_FOLLOW */
 
     SSV_LOG_DBG("connect end %d\n", error);
+    return error;
+
+restore_state:
+    /* The firmware did not start connecting, so no SM_CONNECT_IND will come
+     * to clear CONNECTING, which blocks scan and disconnect. */
+    atomic_cmpxchg(&ssv_vif->drv_conn_state, (int)SSV_DRV_STATUS_CONNECTING, prev_state);
     return error;
 }
 
