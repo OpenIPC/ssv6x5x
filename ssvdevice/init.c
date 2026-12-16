@@ -288,42 +288,6 @@ int ssv6xxx_housekeeping_deinit(struct ssv_hw *ssv_hw)
     destroy_workqueue(sc->fw_reset_wq);
     return 0;
 }
-//add chery
-int checkSum(unsigned char mac)
-{
-
-unsigned char temp=0xff,data,n;
-data= mac^ 0x4c;
-//SSV_LOG_DBG("mac:0x%x,bl=0x4c,mac^0x4c=0x%x\r\n",mac,data);
-n=mac&0x0f;
-n=n%8;
- temp= ((data >> n) | (data << (8 - n))) & 0xFF;
-
-//temp=_rotr(data,mac&0x0f);
-//temp = data>>(mac&0x0f);
-
-//SSV_LOG_DBG("ror number:%d\n",mac&0x0f);
-//SSV_LOG_DBG("checksu:0x%x\r\n",temp);
-return temp;
-}
-
-
-
-
-unsigned char getTime(void)
-{
-//unsigned char i;
-//struct  timeval tv;
-//	do_gettimeofday(&tv);
-//	return tv.tv_sec%10;
-	//5-26
-	unsigned char i=0;
-	struct timespec64 ts;
-	ktime_get_ts64(&ts);
-	i=ts.tv_sec&0x7;
-	SSV_LOG_DBG("-----return=%d\n",i);
-	return i;
-};
 extern const char *sw_driver_version;
 extern const char *driver_build_date;
 
@@ -385,9 +349,6 @@ int ssv6xxx_platform_init(struct device *dev, struct ssv6xxx_hwif_ops *hwif_ops,
 #endif
     int ret = 0;
     int error = 0;
-	
-	int temp=0;
-    unsigned char i=0,changeGain=0;
 
     ssv_hw = kzalloc(sizeof(struct ssv_hw), GFP_KERNEL);
     if (NULL == ssv_hw) {
@@ -488,36 +449,7 @@ int ssv6xxx_platform_init(struct device *dev, struct ssv6xxx_hwif_ops *hwif_ops,
 #if 1
     //do calibration first then send table to fw
     ssv_update_rf_conf_table(ssv_hw);
-	ssv_hw->hwif_ops->readreg(ssv_hw->dev, 0x850007c, &temp);
-    SSV_LOG_DBG("->0x%x ",temp);
-
-//add chery
-
-
- if(checkSum(ssv_hw->maddr[0][5])!=(temp&0xff))
- {
-	
-	
-	SSV_LOG_DBG("not ");
-	
-    //change b
-    changeGain= getTime();
-    SSV_LOG_DBG("%d ",changeGain);
-    if(changeGain<6)
-    {
-	SSV_LOG_DBG("low\r\n");
-	for(i=0;i<30;i++)
-    	ssv_hw->rf_conf_table.rate_gain_table.gain[i]=changeGain;
-	
-goto nochange;
-    }
-    else {
-        SSV_LOG_DBG("but ok\r\n");
-    }
-}
-
     ssv_custom_modify_rf_conf_table(ssv_hw);
-	nochange:
     ssv_kdump_rf_conf_table(ssv_hw);
     sc->recovery_flag = true;
     ssv_set_pll_phy_rf(ssv_hw);
