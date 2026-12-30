@@ -705,6 +705,7 @@ static int ssv_cfg80211_disconnect(struct wiphy *wiphy, struct net_device *dev,
 {
     struct ssv_softc *sc = wiphy_priv(wiphy);
     struct ssv_vif *ssv_vif = netdev_priv(dev);
+    int error;
 
     SSV_LOG_DBG("[%s] reason_code %d\n", __FUNCTION__, reason_code);
     
@@ -716,7 +717,16 @@ static int ssv_cfg80211_disconnect(struct wiphy *wiphy, struct net_device *dev,
     if ((int)SSV_DRV_STATUS_CONNECTED == (int)atomic_read(&ssv_vif->drv_conn_state))
         atomic_set(&ssv_vif->drv_conn_state, (int)SSV_DRV_STATUS_DISCONNECTING);
     
-    return(ssv_send_sm_disconnect_req(sc, ssv_vif, reason_code));
+    error = ssv_send_sm_disconnect_req(sc, ssv_vif, reason_code);
+
+    /* DISCONNECTING refuses connect, and only SM_DISCONNECT_IND clears it.
+     * None may come if the request failed, or was not sent for want of an AP. */
+    if (error)
+        atomic_cmpxchg(&ssv_vif->drv_conn_state, (int)SSV_DRV_STATUS_DISCONNECTING, (int)SSV_DRV_STATUS_CONNECTED);
+    else if (NULL == ssv_vif->sta.ap)
+        atomic_cmpxchg(&ssv_vif->drv_conn_state, (int)SSV_DRV_STATUS_DISCONNECTING, (int)SSV_DRV_STATUS_DISCONNECTED);
+
+    return error;
 }
 /**
  * @add_station: Add a new station.
