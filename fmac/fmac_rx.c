@@ -1239,7 +1239,7 @@ static void ssv_rx_mgmt(struct ssv_softc *sc, struct ssv_vif *ssv_vif,
     if (is_broadcast_ether_addr(mgmt->da)) {
         struct ssv_vif *tmp_vif = NULL;
         list_for_each_entry(tmp_vif, &sc->vifs, list) {
-            if ((tmp_vif->up) && (NL80211_IFTYPE_AP == SSV_VIF_TYPE(ssv_vif))) {
+            if (tmp_vif->up) {
                 _ssv_rx_mgmt(sc, tmp_vif, skb, rx_info);
             }
         }
