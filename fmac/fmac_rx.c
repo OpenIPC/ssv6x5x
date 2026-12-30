@@ -996,18 +996,22 @@ bool ssv_rxreord_update_rxinfo_and_upload(struct ssv_softc *sc, struct host_reor
         else{ //not QoS Data
             if(rx_reorder_info->key_idx == 1) {
                 last_seq_cntl = &(sc->sta_table[rx_reorder_info->sta_idx].rx_last_seqcntl[TID_NOQOS1]);
-            } else {
+            } else if(rx_reorder_info->key_idx < TID_NOQOS_KEY_IDX_MAX) {
                 last_seq_cntl = &(sc->sta_table[rx_reorder_info->sta_idx].rx_last_seqcntl_noqos[rx_reorder_info->key_idx]);
             }
         }
 
-        if((rx_reorder_info->cookie == 1)&&
-            (*last_seq_cntl == rx_reorder_info->sn))
+        //no duplicate check for a key index out of range
+        if(last_seq_cntl != NULL)
         {
-            //This is a duplicate frame, we need to drop it
-            upload = false;
+            if((rx_reorder_info->cookie == 1)&&
+                (*last_seq_cntl == rx_reorder_info->sn))
+            {
+                //This is a duplicate frame, we need to drop it
+                upload = false;
+            }
+            *last_seq_cntl = rx_reorder_info->sn;
         }
-        *last_seq_cntl = rx_reorder_info->sn;
         //SSV_LOG_DBG("rxreord_update_rxinfo_and_upload upload: %d\n", upload);
     } else {
         //rece not reorder data
@@ -1019,11 +1023,14 @@ reorder_check:
             rx_reord->win_end = rx_reorder_info->baw_size;
             rx_reord->tid = tid;
             rx_reord->sn_rx_time = jiffies_to_msecs(jiffies);
-            rx_reord->active = true;
             rx_reord->elt = (struct rxu_cntrl_reord_elt *)kzalloc(sizeof(struct rxu_cntrl_reord_elt) * RX_CNTRL_REORD_WIN_SIZE, GFP_KERNEL);
             if(rx_reord->elt == NULL) {
-                SSV_LOG_DBG("===elt malloc fail, need check===\n");
+                /* stays inactive: the caller passes the frame on unordered,
+                 * and the next frame tries again */
+                SSV_LOG_DBG("===elt malloc fail===\n");
+                return upload;
             }
+            rx_reord->active = true;
             //SSV_LOG_DBG("rxreord_update_rxinfo_and_upload init: %d %d %d\n", rx_reord->win_start, rx_reord->first_win_start, rx_reord->win_end);
             SSV_LOG_DBG("===create reorder tid: %d win_start: %d win_end: %d===\n", tid, rx_reord->first_win_start, rx_reord->win_end);
         } else {
@@ -2230,7 +2237,16 @@ int ssv_rx_packet_ind(void *app_param, struct sk_buff *skb)
                 //check data is qos data or no qos data
                 if(!(rx_reorder_info->frame_info & RXU_CNTRL_NO_RX_BA_TO_HOST)) {
                     //recv bar
-                    if(sc->sta_table[rx_reorder_info->sta_idx].reord_info.connect == 1) {
+                    u8 reord_tid = (rx_reorder_info->tid > TID_7 ? TID_NOQOS: rx_reorder_info->tid);
+
+                    if(sc->sta_table[rx_reorder_info->sta_idx].reord_info.connect == 1 &&
+                       sc->sta_table[rx_reorder_info->sta_idx].reord_info.ba_agmts_rx[reord_tid].elt == NULL) {
+                        //no memory for the reorder buffer
+                        if(rx_reorder_info->frame_info & RXU_CNTRL_BAR_TO_HOST)
+                            dev_kfree_skb_any(skb);
+                        else
+                            ssv_netif_receive_skb(skb);
+                    } else if(sc->sta_table[rx_reorder_info->sta_idx].reord_info.connect == 1) {
                         //mutex_lock(&sc->sta_table[rx_reorder_info->sta_idx].reord_info.data_mutex);
                         if((rx_reorder_info->frame_info & RXU_CNTRL_BAR_TO_HOST)) {
                                 //SSV_LOG_DBG("recv bar\n");
