@@ -311,22 +311,23 @@ void ssv6xxx_check_fw_version(struct ssv_softc *sc)
     }
 }
 
-void ssv6xxx_check_high_power_efuse_bit(struct ssv_softc *sc)
+static int ssv6xxx_check_high_power_efuse_bit(struct ssv_hw *ssv_hw)
 {
-#define EFUSE_HIGH_POWER_ADDR 0x0850007C	
-	u8 efuse_high_power_bit = 0;
-	u32 regval = 0;
-    if(sc->hci_ops->hci_read_word)
-        sc->hci_ops->hci_read_word(sc->hci_priv, EFUSE_HIGH_POWER_ADDR, &regval);
-    
-    efuse_high_power_bit = (regval>>12) & 0x1;
+#define EFUSE_HIGH_POWER_ADDR 0x0850007C
+    u8 efuse_high_power_bit = 0;
+    u32 regval = 0;
 
-   SSV_LOG_DBG("High Power Setting cfg = %d, efuse bit = %d\n", ssv_cfg.apply_high_power, efuse_high_power_bit);
+    ssv_hw->hwif_ops->readreg(ssv_hw->dev, EFUSE_HIGH_POWER_ADDR, &regval);
+    efuse_high_power_bit = (regval >> 12) & 0x1;
+
     if (ssv_cfg.apply_high_power != efuse_high_power_bit)
     {
-        SSV_LOG_DBG("ERROR!!! High Power Setting not Match!!! BUG_ON!!!\n\n");
-        BUG_ON(1);
+        /* not SSV_LOG_ERR: SSV_NO_LOG would hide why the probe failed */
+        dev_err(ssv_hw->dev, "apply_high_power = %u in the cfg, but %u in efuse\n",
+                ssv_cfg.apply_high_power, efuse_high_power_bit);
+        return -EINVAL;
     }
+    return 0;
 }
 
 int ssv6xxx_platform_init(struct device *dev, struct ssv6xxx_hwif_ops *hwif_ops, void **plat_hw)
@@ -361,6 +362,14 @@ int ssv6xxx_platform_init(struct device *dev, struct ssv6xxx_hwif_ops *hwif_ops,
     ssv_hw->dev = dev;
     ssv_hw->hwif_ops = hwif_ops;
     
+    /* before the netdev is registered: err_fmac does not take it down */
+    ret = ssv6xxx_check_high_power_efuse_bit(ssv_hw);
+    if (ret) {
+        g_ssv_hw = NULL;
+        kfree(ssv_hw);
+        goto out;
+    }
+
     efuse_read_all_map(ssv_hw);
     ssv_custom_modify_macaddr(ssv_hw);
 
@@ -392,8 +401,6 @@ int ssv6xxx_platform_init(struct device *dev, struct ssv6xxx_hwif_ops *hwif_ops,
     SSV_LOG_DBG("SSV host driver version %s，Build Data %s\n", sw_driver_version,driver_build_date);
     ssv6xxx_check_fw_version(sc);
 
-    ssv6xxx_check_high_power_efuse_bit(sc);
-	
     ret = ssv_rftool_init((void *)&srfc, &ssv_hci_ops, hci_priv, dev); 
     if (ret) {
         SSV_LOG_DBG("Fail to rftool init\n");
