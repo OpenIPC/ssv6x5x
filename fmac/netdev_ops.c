@@ -236,6 +236,48 @@ static int ssv_open(struct net_device *dev)
     return error;
 }
 
+/* Wait for the firmware's answer that ends this connection state. */
+static void ssv_close_wait(struct ssv_vif *ssv_vif, int state)
+{
+    int i;
+
+    for (i = 0; i < 100 && state == (int)atomic_read(&ssv_vif->drv_conn_state); i++)
+        msleep(20);
+
+    if (state == (int)atomic_read(&ssv_vif->drv_conn_state))
+        SSV_LOG_DBG("%s, no answer in state %d\n", __FUNCTION__, state);
+}
+
+/* The kernel takes the interface down whatever ndo_stop returns, so finish a
+ * connect or disconnect in progress before the interface is removed. */
+static void ssv_close_station(struct ssv_softc *sc, struct ssv_vif *ssv_vif)
+{
+    bool connecting;
+
+    /* Indications are handled under cb_lock: with up cleared, a connect that
+     * still succeeds is not reported to cfg80211. */
+    mutex_lock(&sc->cb_lock);
+    connecting = (int)SSV_DRV_STATUS_CONNECTING == (int)atomic_read(&ssv_vif->drv_conn_state);
+    if (connecting)
+        ssv_vif->up = false;
+    mutex_unlock(&sc->cb_lock);
+
+    if (connecting) {
+        /* cfg80211 refuses the next connect until this one has a result */
+        cfg80211_connect_result(ssv_vif->ndev, NULL, NULL, 0, NULL, 0,
+                                WLAN_STATUS_UNSPECIFIED_FAILURE, GFP_KERNEL);
+        ssv_close_wait(ssv_vif, (int)SSV_DRV_STATUS_CONNECTING);
+
+        if ((int)SSV_DRV_STATUS_CONNECTED == (int)atomic_read(&ssv_vif->drv_conn_state)) {
+            atomic_set(&ssv_vif->drv_conn_state, (int)SSV_DRV_STATUS_DISCONNECTING);
+            if (ssv_send_sm_disconnect_req(sc, ssv_vif, WLAN_REASON_DEAUTH_LEAVING))
+                atomic_set(&ssv_vif->drv_conn_state, (int)SSV_DRV_STATUS_DISCONNECTED);
+        }
+    }
+
+    ssv_close_wait(ssv_vif, (int)SSV_DRV_STATUS_DISCONNECTING);
+}
+
 /**
  * int (*ndo_stop)(struct net_device *dev);
  *     This function is called when network device transistions to the down
@@ -288,16 +330,8 @@ static int ssv_close(struct net_device *dev)
         sc->scan_request = NULL;
     }
     
-    if (NL80211_IFTYPE_STATION == SSV_VIF_TYPE(ssv_vif)) {
-        if ((int)SSV_DRV_STATUS_CONNECTING == (int)atomic_read(&ssv_vif->drv_conn_state)) {
-            SSV_LOG_DBG("%s, in connecting\n", __FUNCTION__);
-            return -ENOTSUPP;
-        }
-        if((int)SSV_DRV_STATUS_DISCONNECTING == (int)atomic_read(&ssv_vif->drv_conn_state)) {
-            SSV_LOG_DBG("%s, in disconnecting\n", __FUNCTION__);
-            return -ENOTSUPP;
-        }
-    }
+    if (NL80211_IFTYPE_STATION == SSV_VIF_TYPE(ssv_vif))
+        ssv_close_station(sc, ssv_vif);
 
     if (false == ssv_vif->use_monitor) 
         ssv_send_remove_if(sc, ssv_vif->drv_vif_index);
@@ -352,7 +386,12 @@ static int ssv_close(struct net_device *dev)
             }
         }
     }
+    /* No indication reaches this vif from here on, so none would clear a state
+     * left by one that never came. */
+    mutex_lock(&sc->cb_lock);
     sc->vif_table[ssv_vif->drv_vif_index] = NULL;
+    atomic_set(&ssv_vif->drv_conn_state, (int)SSV_DRV_STATUS_DISCONNECTED);
+    mutex_unlock(&sc->cb_lock);
     sc->vif_started--;
 
     if (SSV_VIF_TYPE(ssv_vif) == NL80211_IFTYPE_MONITOR) {
