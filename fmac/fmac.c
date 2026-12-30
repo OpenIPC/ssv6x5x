@@ -412,133 +412,110 @@ struct ssv_sta *ssv_get_sta(struct ssv_softc *sc, const u8 *mac_addr)
 }
 
 
+/* The DHCP message type, or 0. Reads nothing at or after end. */
+static u8 ssv_get_dhcp_msgtype(const u8 *opt, const u8 *end)
+{
+    while (opt < end && *opt != 255) {
+        if (*opt == 0) { /* pad: no length byte */
+            opt++;
+            continue;
+        }
+        if (end - opt < 2 || end - opt - 2 < opt[1])
+            break;
+        if (*opt == 53)
+            return opt[1] ? opt[2] : 0;
+        opt += 2 + opt[1];
+    }
+
+    return 0;
+}
+
+/* Runs on received frames before their length is checked: every header is
+ * checked against the end of the data before it is read. */
 enum data_frame_types ssv_get_data_frame_type(struct sk_buff *skb)
 {
-    enum data_frame_types type = SSV_DATA_UNKNOW;
-    struct ethhdr *ethhdr;
-    struct iphdr *iphdr;
-    struct arphdr *arphdr;
-    struct udphdr *udphdr;
-    struct icmphdr *icmphdr;
-       
-    ethhdr = (struct ethhdr *)skb->data;
-    //SSV_LOG_DBG( "ethhdr->h_proto = 0x%04x\n", ntohs(ethhdr->h_proto));
-    
-    /* |                                                                |
-     * |     14B         20B         8B                                 |
-     * +------------+-----------+-----------+---------------------------+
-     * |   ethhdr   |   iphdr   |  udphdr   |           DATA            |
-     * +------------+-----------+-----------+---------------------------+
-     *
-    */
+    const u8 *end = skb->data + skb_headlen(skb);
+    const u8 *pos = skb->data;
+    const struct ethhdr *ethhdr = (const struct ethhdr *)pos;
 
-    switch(ntohs(ethhdr->h_proto)){
-        case ETH_P_IP : //htons(ETH_P_IP): // 0x0800
-        {                   
-            iphdr = (struct iphdr *)(skb->data + sizeof(struct ethhdr)); //sizeof(struct ethhdr)=14
-            //SSV_LOG_DBG( "iphdr->protocol = %0x, iphdr->daddr = 0x%x, iphdr->saddr = 0x%x\n", iphdr->protocol, ntohl(iphdr->daddr), ntohl(iphdr->saddr)); 
-            
-            switch(iphdr->protocol){
-                case IPPROTO_UDP: // IPPROTO_UDP = 17
-    		        {
-                        struct dhcp_data *dhcp;
-                        u8 *opt;
-                        u8 msgtype = 0;
-						u8 dhcp_op_len;
-                        udphdr = (struct udphdr *)(skb->data + sizeof(struct ethhdr) + sizeof(struct iphdr));
-                                            
-    		            if(udphdr->dest == htons(67) || udphdr->source == htons(67)) 
-                        {
-                            dhcp = (struct dhcp_data *)(skb->data + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr));
-                            opt = (u8 *)(dhcp + 1);
-                            opt += 4; //RFC1048 magic cookie?
-                            while(*opt != 255)
-                            {
-                                 
-                                if( *opt == 53)
-                                {
-                                    opt += 2;//len
-                                    msgtype = *opt;
-                                    if(msgtype == DHCPDISCOVER){
-                                        type = SSV_DHCP_DISCOVER; 
-                                    }else if(msgtype == DHCPOFFER){
-                                        type = SSV_DHCP_OFFER;
-                                    }else if(msgtype == DHCPREQUEST){
-                                        type = SSV_DHCP_REQUEST;
-                                    }else if(msgtype == DHCPACK){
-                                        type = SSV_DHCP_ACK;
-                                    }
-                                    break;
-                                }
-                                else
-                                {
-                                    opt++;//len
-                                    dhcp_op_len =  *opt;
-                                    opt += dhcp_op_len;
-                                    opt++;
-                                }
+    if (end - pos < (int)sizeof(*ethhdr))
+        return SSV_DATA_UNKNOW;
+    pos += sizeof(*ethhdr);
 
-                                if( (dhcp_op_len==0) ||
-                                    ((u8 *)opt - (u8 *)udphdr) >= ntohs(udphdr->len))
-                                {
-                                    SSV_LOG_DBG("DHCP Package error\n");
-                                    break;
-                                }
-
-                            }//end while                                                
-                        }
-                        break;
-                    }
-
-                case IPPROTO_ICMP: //IPPROTO_ICMP = 1
-                    {
-                        icmphdr = (struct icmphdr *)(skb->data + sizeof(struct ethhdr) + sizeof(struct iphdr));
-                        if(icmphdr->type == ICMP_ECHO){
-                            type = SSV_ICMP_ECHO; //ICMP_ECHO = 8
-                            break; 
-                        }                           
-                        if(icmphdr->type == ICMP_ECHOREPLY){
-                            type = SSV_ICMP_ECHOREPLY; //ICMP_ECHOREPLY = 0
-                            break; 
-                        }                             
-                    }
-                default:
-                    break;    
-            }
-        break;
-        }       
-        
-        case ETH_P_ARP : //htons(ETH_P_ARP): //0x0806
+    switch (ntohs(ethhdr->h_proto)) {
+        case ETH_P_IP:
         {
-            arphdr = (struct arphdr *)(skb->data + sizeof(struct ethhdr));
-            /* check whether the ARP packet carries a valid IP information */
-	        if (arphdr->ar_hrd != htons(ARPHRD_ETHER))
-		        break;
-	        if (arphdr->ar_pro != htons(ETH_P_IP))
-		        break;
-	        if (arphdr->ar_hln != ETH_ALEN)
-		        break;
-	        if (arphdr->ar_pln != 4)
-		        break;
-            if (arphdr->ar_op == htons(ARPOP_REPLY)){
-                type = SSV_ARP_REPLY; //ARPOP_REPLY = 2
+            const struct iphdr *iphdr = (const struct iphdr *)pos;
+
+            if (end - pos < (int)sizeof(*iphdr) || iphdr->ihl < 5 ||
+                end - pos < iphdr->ihl * 4)
                 break;
-            } 
-            if (arphdr->ar_op == htons(ARPOP_REQUEST)){
-                type = SSV_ARP_REQUEST; //ARPOP_REQUEST = 1
-                break;
+            pos += iphdr->ihl * 4;
+
+            if (iphdr->protocol == IPPROTO_UDP) {
+                const struct udphdr *udphdr = (const struct udphdr *)pos;
+                /* the options follow the RFC1048 magic cookie */
+                const int opt_ofs = sizeof(*udphdr) + sizeof(struct dhcp_data) + 4;
+
+                if (end - pos < (int)sizeof(*udphdr))
+                    break;
+                if (udphdr->dest != htons(67) && udphdr->source != htons(67))
+                    break;
+                if (end - pos > ntohs(udphdr->len))
+                    end = pos + ntohs(udphdr->len);
+                if (end - pos < opt_ofs)
+                    break;
+
+                switch (ssv_get_dhcp_msgtype(pos + opt_ofs, end)) {
+                    case DHCPDISCOVER:
+                        return SSV_DHCP_DISCOVER;
+                    case DHCPOFFER:
+                        return SSV_DHCP_OFFER;
+                    case DHCPREQUEST:
+                        return SSV_DHCP_REQUEST;
+                    case DHCPACK:
+                        return SSV_DHCP_ACK;
+                    default:
+                        break;
+                }
+            } else if (iphdr->protocol == IPPROTO_ICMP) {
+                const struct icmphdr *icmphdr = (const struct icmphdr *)pos;
+
+                if (end - pos < (int)sizeof(*icmphdr))
+                    break;
+                if (icmphdr->type == ICMP_ECHO)
+                    return SSV_ICMP_ECHO;
+                if (icmphdr->type == ICMP_ECHOREPLY)
+                    return SSV_ICMP_ECHOREPLY;
             }
-            break;            
+            break;
         }
 
-        case ETH_P_PAE : //0x888e
-            type = SSV_EAPOL;
+        case ETH_P_ARP:
+        {
+            const struct arphdr *arphdr = (const struct arphdr *)pos;
+
+            if (end - pos < (int)sizeof(*arphdr))
+                break;
+            /* check whether the ARP packet carries a valid IP information */
+            if (arphdr->ar_hrd != htons(ARPHRD_ETHER) ||
+                arphdr->ar_pro != htons(ETH_P_IP) ||
+                arphdr->ar_hln != ETH_ALEN || arphdr->ar_pln != 4)
+                break;
+            if (arphdr->ar_op == htons(ARPOP_REPLY))
+                return SSV_ARP_REPLY;
+            if (arphdr->ar_op == htons(ARPOP_REQUEST))
+                return SSV_ARP_REQUEST;
             break;
+        }
+
+        case ETH_P_PAE:
+            return SSV_EAPOL;
         default:
             break;
     }
-       
-    return type; 
+
+    return SSV_DATA_UNKNOW;
 }
 
 void ssv_enable_wapi(struct ssv_softc *sc)
