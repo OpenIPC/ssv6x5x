@@ -630,6 +630,10 @@ static inline int ssv_rx_scanu_result_ind(struct ssv_softc *sc,
 			if (!ssv_check_beacon_channel(sc, (struct ieee80211_mgmt *)ind->payload, ind->length, chan, &ie_ds_freq))
 		    {
 				chan = ieee80211_get_channel(sc->wiphy, ie_ds_freq);
+				/* The beacon names a channel we don't have. cfg80211 would
+				 * dereference the NULL channel. */
+				if (chan == NULL)
+					return 0;
 			}
 		} else {
 			if (!ssv_check_beacon_channel(sc, (struct ieee80211_mgmt *)ind->payload, ind->length, chan, &ie_ds_freq))
