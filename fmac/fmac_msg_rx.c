@@ -825,7 +825,8 @@ static inline int ssv_rx_sm_connect_ind(struct ssv_softc *sc,
     }
 
     SSV_LOG_DBG("[%s][%d] ind->status_code = %u\n", __FUNCTION__, __LINE__, ind->status_code);
-    if (!ind->roamed)
+    /* if vif is not up, ssv_close has already reported a failure */
+    if (!ind->roamed && ssv_vif->up)
     {
         SSV_LOG_DBG("[%s][%d] ind->status_code = %u\n", __FUNCTION__, __LINE__, ind->status_code);
         if (dev == NULL)
@@ -841,8 +842,10 @@ static inline int ssv_rx_sm_connect_ind(struct ssv_softc *sc,
 
     if (ind->status_code == 0)
     {
-        netif_tx_start_all_queues(dev);
-        netif_carrier_on(dev);
+        if (ssv_vif->up) {
+            netif_tx_start_all_queues(dev);
+            netif_carrier_on(dev);
+        }
         atomic_set(&ssv_vif->drv_conn_state, (int)SSV_DRV_STATUS_CONNECTED);
     } else {
         atomic_set(&ssv_vif->drv_conn_state, (int)SSV_DRV_STATUS_DISCONNECTED);
